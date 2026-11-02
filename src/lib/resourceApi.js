@@ -51,6 +51,21 @@ export const studentsApi = {
     api.put(`/students/${id}/placement-status`, payload).then((r) => r.data.data),
   sendNocReminder: (id) => api.post(`/students/${id}/send-noc-reminder`).then((r) => r.data),
   remove: (id) => api.delete(`/students/${id}`).then((r) => r.data),
+  bulkImport: (formData) =>
+    api
+      .post('/students/import', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
+      .then((r) => r.data),
+  downloadImportTemplate: async () => {
+    const res = await api.get('/students/import/template', { responseType: 'blob' })
+    const url = window.URL.createObjectURL(new Blob([res.data]))
+    const link = document.createElement('a')
+    link.href = url
+    link.setAttribute('download', 'student-import-template.xlsx')
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.URL.revokeObjectURL(url)
+  },
 }
 
 export const recruitersApi = {
