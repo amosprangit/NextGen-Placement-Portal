@@ -1,41 +1,22 @@
 const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const ExcelJS = require("exceljs");
+
 const User = require("../models/User");
 const StudentProfile = require("../models/StudentProfile");
 const { sendResponse, ApiError } = require("../utils/apiResponse");
 const { ROLES } = require("../config/constants");
 const { sendMail } = require("../utils/mailer");
 
-// ------------------------------------------------------------------
-// Config
-// ------------------------------------------------------------------
+// --------------------------------------------------
+// Configuration
+// --------------------------------------------------
 
-// bcrypt hashing is CPU-heavy, so keep one upload to a sane size.
-// Need more? Split the sheet into several files.
-const MAX_ROWS = 300;
-
-// Must match src/lib/courseOptions.js on the frontend so the admin
-// "filter by course" dropdown keeps working for imported students.
-const COURSES = [
-  "BCA",
-  "MCA",
-  "B.Tech",
-  "M.Tech",
-  "B.Sc",
-  "M.Sc",
-  "BBA",
-  "MBA",
-  "B.Com",
-  "Other",
-];
-
-// The set-password link emailed to imported students stays valid this long.
+const MAX_ROWS = 400;
 const INVITE_VALID_DAYS = 7;
 
-// Column definitions. `aliases` are matched after lowercasing and stripping
-// everything except letters/digits, so "Roll No.", "roll_no" and "ROLLNO"
-// are all treated the same. Column ORDER in the sheet does not matter.
+const COURSES = ["BCA", "MCA", "B.Tech", "BBA", "MBA", "BJMC", "MJMC"];
+
 const COLUMNS = [
   {
     key: "name",
@@ -75,12 +56,19 @@ const COLUMNS = [
     key: "course",
     header: "Course",
     required: true,
-    aliases: ["course", "program", "programme", "degree", "coursename"],
+    aliases: [
+      "course",
+      "program",
+      "programme",
+      "degree",
+      "coursename",
+      "batchname",
+    ],
   },
   {
     key: "branch",
     header: "Branch",
-    required: true,
+    required: false,
     aliases: [
       "branch",
       "specialization",
@@ -94,7 +82,7 @@ const COLUMNS = [
   {
     key: "batch",
     header: "Batch",
-    required: true,
+    required: false,
     aliases: [
       "batch",
       "batchyear",
@@ -107,14 +95,26 @@ const COLUMNS = [
       "passout",
     ],
   },
-  { key: "semester", header: "Semester", aliases: ["semester", "sem"] },
-  { key: "className", header: "Class", aliases: ["class", "classname"] },
+  {
+    key: "semester",
+    header: "Semester",
+    aliases: ["semester", "sem", "studentsession"],
+  },
+  {
+    key: "className",
+    header: "Class",
+    aliases: ["class", "classname"],
+  },
   {
     key: "section",
     header: "Section",
     aliases: ["section", "sec", "groupname", "group"],
   },
-  { key: "cgpa", header: "CGPA", aliases: ["cgpa", "gpa"] },
+  {
+    key: "cgpa",
+    header: "CGPA",
+    aliases: ["cgpa", "gpa"],
+  },
   {
     key: "backlogs",
     header: "Backlogs",
@@ -134,56 +134,73 @@ const COLUMNS = [
       "contactnumber",
     ],
   },
-  { key: "gender", header: "Gender", aliases: ["gender", "sex"] },
+  {
+    key: "gender",
+    header: "Gender",
+    aliases: ["gender", "sex"],
+  },
   {
     key: "dateOfBirth",
     header: "Date of Birth",
     aliases: ["dateofbirth", "dob", "birthdate"],
   },
-  { key: "address", header: "Address", aliases: ["address"] },
+  {
+    key: "address",
+    header: "Address",
+    aliases: ["address"],
+  },
 ];
 
-const normalizeHeader = (s) =>
-  String(s || "")
+const normalizeHeader = (value) =>
+  String(value || "")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
 
-// ------------------------------------------------------------------
-// Cell / value helpers
-// ------------------------------------------------------------------
+// --------------------------------------------------
+// Excel cell helpers
+// --------------------------------------------------
 
-// ExcelJS can hand back strings, numbers, Dates, hyperlink objects
-// ({ text, hyperlink } — common for email cells), rich text, or formula
-// results. Flatten all of them to a trimmed string.
-const cellText = (v) => {
-  if (v === null || v === undefined) return "";
-  if (v instanceof Date) return v.toISOString();
-  if (typeof v === "object") {
-    if (v.richText)
-      return v.richText
-        .map((r) => r.text)
+const cellText = (value) => {
+  if (value === null || value === undefined) return "";
+
+  if (value instanceof Date) return value.toISOString();
+
+  if (typeof value === "object") {
+    if (value.richText) {
+      return value.richText
+        .map((part) => part.text)
         .join("")
         .trim();
-    if (v.text !== undefined) return cellText(v.text);
-    if (v.result !== undefined) return cellText(v.result);
-    if (v.error) return "";
+    }
+
+    if (value.text !== undefined) return cellText(value.text);
+    if (value.result !== undefined) return cellText(value.result);
+    if (value.error) return "";
+
     return "";
   }
-  return String(v).trim();
+
+  return String(value).trim();
 };
 
 const parseDate = (raw) => {
   if (raw instanceof Date) return raw;
-  const s = cellText(raw);
-  if (!s) return undefined;
-  // dd/mm/yyyy, dd-mm-yyyy, dd.mm.yyyy (the usual Indian format)
-  const m = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/);
-  if (m) {
-    const d = new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1])));
-    return Number.isNaN(d.getTime()) ? null : d;
+
+  const value = cellText(raw);
+  if (!value) return undefined;
+
+  const match = value.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+
+  if (match) {
+    const date = new Date(
+      Date.UTC(Number(match[3]), Number(match[2]) - 1, Number(match[1])),
+    );
+
+    return Number.isNaN(date.getTime()) ? null : date;
   }
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? null : d;
+
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
 };
 
 const GENDER_MAP = {
@@ -196,14 +213,13 @@ const GENDER_MAP = {
   prefernottosay: "prefer_not_to_say",
 };
 
-const COURSE_LOOKUP = new Map(COURSES.map((c) => [normalizeHeader(c), c]));
-
 const generateTempPassword = () => {
   const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   const lower = "abcdefghijkmnpqrstuvwxyz";
   const digits = "23456789";
+
   const pick = (set) => set[crypto.randomInt(set.length)];
-  // 1 upper + 6 lower + 2 digits — satisfies the portal's password rules
+
   return (
     pick(upper) +
     Array.from({ length: 6 }, () => pick(lower)).join("") +
@@ -217,238 +233,433 @@ const isSmtpConfigured = () =>
     process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS,
   );
 
-// ------------------------------------------------------------------
-// Row validation: raw strings -> clean data or a list of problems
-// ------------------------------------------------------------------
+// --------------------------------------------------
+// Course, branch and batch extraction
+// --------------------------------------------------
 
-// "2027" -> 2027, "2023-2027" -> 2027, "2023-27" -> 2027, anything else -> null
-const parseBatchYear = (value) => {
-  const s = String(value || "").trim();
-  if (/^\d{4}$/.test(s)) return Number(s);
-  const m = s.match(/(20\d{2})\s*(?:-|–|\/|to)\s*(\d{4}|\d{2})\b/i);
-  if (m) {
-    const end =
-      m[2].length === 2 ? Number(`${m[1].slice(0, 2)}${m[2]}`) : Number(m[2]);
-    if (end >= Number(m[1])) return end;
+const getCourseAndBranch = (
+  rawCourse,
+  defaultCourse = "",
+  defaultBranch = "",
+) => {
+  const courseValue = String(rawCourse || defaultCourse || "").trim();
+
+  if (!courseValue) {
+    return {
+      course: "",
+      branch: String(defaultBranch || "").trim(),
+    };
   }
-  return null;
+
+  const normalizedValue = normalizeHeader(courseValue);
+
+  const matchedCourse = [...COURSES]
+    .sort((a, b) => normalizeHeader(b).length - normalizeHeader(a).length)
+    .find((course) => normalizedValue.startsWith(normalizeHeader(course)));
+
+  if (!matchedCourse) {
+    return {
+      course: "",
+      branch: String(defaultBranch || "").trim(),
+      invalidCourse: courseValue,
+    };
+  }
+
+  let extractedBranch = courseValue
+    .replace(
+      new RegExp(
+        `^${matchedCourse.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+        "i",
+      ),
+      "",
+    )
+    .replace(/\b20\d{2}\s*(?:-|–|\/|to)\s*(?:\d{2}|\d{4})\b/i, "")
+    .replace(/^[\s\-–—:/,&]+|[\s\-–—:/,&]+$/g, "")
+    .trim();
+
+  return {
+    course: matchedCourse,
+    branch: String(defaultBranch || extractedBranch || "").trim(),
+  };
 };
 
-// `defaults` = Course / Branch / Batch picked by the admin on the upload
-// screen; used for any row whose sheet value is blank (or, for Batch,
-// can't be read as a year).
-const validateRow = (raw, defaults = {}) => {
-  const errors = [];
-  const d = {};
+// Supports 2027, 2023-2027, 2023-27 and 2025-26.
+const parseBatchYear = (value) => {
+  const text = String(value || "").trim();
 
-  d.name = raw.name;
-  if (!d.name) errors.push("Name is missing");
-  else if (d.name.length > 100)
-    errors.push("Name is longer than 100 characters");
+  if (/^\d{4}$/.test(text)) return Number(text);
 
-  d.email = raw.email.toLowerCase();
-  if (!d.email) errors.push("Email is missing");
-  else if (!/^\S+@\S+\.\S+$/.test(d.email))
-    errors.push(`Invalid email "${raw.email}"`);
+  const match = text.match(/(20\d{2})\s*(?:-|–|\/|to)\s*(\d{4}|\d{2})\b/i);
 
-  d.rollNumber = raw.rollNumber.toUpperCase();
-  if (!d.rollNumber) errors.push("Roll number is missing");
+  if (match) {
+    const endYear =
+      match[2].length === 2
+        ? Number(`${match[1].slice(0, 2)}${match[2]}`)
+        : Number(match[2]);
 
-  const courseValue = raw.course || defaults.course || "";
-  if (!courseValue) errors.push("Course is missing");
-  else {
-    const course = COURSE_LOOKUP.get(normalizeHeader(courseValue));
-    if (!course)
-      errors.push(
-        `Course "${courseValue}" must be one of: ${COURSES.join(", ")}`,
-      );
-    else d.course = course;
+    if (endYear >= Number(match[1])) return endYear;
   }
 
-  d.branch = raw.branch || defaults.branch || "";
-  if (!d.branch) errors.push("Branch is missing");
+  const singleYear = text.match(/\b(20\d{2})\b/);
 
-  const batch = parseBatchYear(raw.batch) || Number(defaults.batch) || null;
-  if (!batch)
+  return singleYear ? Number(singleYear[1]) : null;
+};
+
+const parseSemester = (value) => {
+  const text = String(value || "").trim();
+
+  if (!text) return null;
+
+  const match = text.match(/\b(\d{1,2})\b/);
+
+  if (!match) return null;
+
+  const semester = Number(match[1]);
+
+  return Number.isInteger(semester) && semester >= 1 && semester <= 12
+    ? semester
+    : null;
+};
+
+// --------------------------------------------------
+// Row validation
+// --------------------------------------------------
+
+const validateRow = (raw, defaults = {}) => {
+  const errors = [];
+  const data = {};
+
+  data.name = String(raw.name || "").trim();
+
+  if (!data.name) {
+    errors.push("Name is missing");
+  } else if (data.name.length > 100) {
+    errors.push("Name is longer than 100 characters");
+  }
+
+  data.email = String(raw.email || "")
+    .trim()
+    .toLowerCase();
+
+  if (!data.email) {
+    errors.push("Email is missing");
+  } else if (!/^\S+@\S+\.\S+$/.test(data.email)) {
+    errors.push(`Invalid email "${raw.email}"`);
+  }
+
+  data.rollNumber = String(raw.rollNumber || "")
+    .trim()
+    .toUpperCase();
+
+  if (!data.rollNumber) {
+    errors.push("Roll number is missing");
+  }
+
+  // Extract canonical course and specialization.
+  const courseInfo = getCourseAndBranch(
+    raw.course,
+    defaults.course,
+    defaults.branch,
+  );
+
+  if (!raw.course && !defaults.course) {
+    errors.push("Course is missing");
+  } else if (!courseInfo.course) {
+    errors.push(
+      `Course "${courseInfo.invalidCourse || raw.course || defaults.course}" is not recognized. Supported courses: ${COURSES.join(", ")}`,
+    );
+  } else {
+    data.course = courseInfo.course;
+  }
+
+  data.branch = raw.branch || courseInfo.branch || "";
+
+  if (!data.branch) {
+    errors.push(
+      "Branch is missing. Provide a Branch column or a default Branch.",
+    );
+  }
+
+  // Extract batch from the Batch column or course description.
+  const batch =
+    parseBatchYear(raw.batch) ||
+    parseBatchYear(raw.course) ||
+    parseBatchYear(defaults.batch) ||
+    null;
+
+  if (!batch) {
     errors.push(
       raw.batch
-        ? `Batch "${raw.batch}" is not a year like 2027 or 2023-2027`
-        : "Batch is missing",
+        ? `Batch "${raw.batch}" is not a recognizable year or academic session`
+        : "Batch is missing. Provide a Batch column or a year in the course/session description.",
     );
-  else if (!Number.isInteger(batch) || batch < 2000 || batch > 2100)
-    errors.push(`Batch "${batch}" must be a year like 2027`);
-  else d.batch = batch;
+  } else if (!Number.isInteger(batch) || batch < 2000 || batch > 2100) {
+    errors.push(`Batch "${batch}" must be a year between 2000 and 2100`);
+  } else {
+    data.batch = batch;
+  }
 
+  // Supports SEMESTER 1, Sem 1, Semester-1 and plain 1.
   if (raw.semester) {
-    const sem = Number(raw.semester);
-    if (!Number.isInteger(sem) || sem < 1 || sem > 12)
-      errors.push(`Semester "${raw.semester}" must be 1–12`);
-    else d.semester = sem;
+    const semester = parseSemester(raw.semester);
+
+    if (!semester) {
+      errors.push(
+        `Semester "${raw.semester}" must contain a number from 1 to 12`,
+      );
+    } else {
+      data.semester = semester;
+    }
   }
 
   if (raw.cgpa) {
     const cgpa = Number(raw.cgpa);
-    if (Number.isNaN(cgpa) || cgpa < 0 || cgpa > 10)
+
+    if (Number.isNaN(cgpa) || cgpa < 0 || cgpa > 10) {
       errors.push(`CGPA "${raw.cgpa}" must be between 0 and 10`);
-    else d.cgpa = cgpa;
+    } else {
+      data.cgpa = cgpa;
+    }
   }
 
   if (raw.backlogs) {
-    const b = Number(raw.backlogs);
-    if (!Number.isInteger(b) || b < 0)
+    const backlogs = Number(raw.backlogs);
+
+    if (!Number.isInteger(backlogs) || backlogs < 0) {
       errors.push(`Backlogs "${raw.backlogs}" must be 0 or more`);
-    else d.backlogs = b;
+    } else {
+      data.backlogs = backlogs;
+    }
   }
 
   if (raw.gender) {
-    const g = GENDER_MAP[normalizeHeader(raw.gender)];
-    if (!g)
+    const gender = GENDER_MAP[normalizeHeader(raw.gender)];
+
+    if (!gender) {
       errors.push(
         `Gender "${raw.gender}" must be male, female, other or prefer not to say`,
       );
-    else d.gender = g;
+    } else {
+      data.gender = gender;
+    }
   }
 
   if (raw.dateOfBirthRaw !== undefined && cellText(raw.dateOfBirthRaw)) {
-    const dob = parseDate(raw.dateOfBirthRaw);
-    if (!dob)
+    const dateOfBirth = parseDate(raw.dateOfBirthRaw);
+
+    if (!dateOfBirth) {
       errors.push(
         `Date of birth "${cellText(raw.dateOfBirthRaw)}" is not a valid date (use dd/mm/yyyy)`,
       );
-    else d.dateOfBirth = dob;
+    } else {
+      data.dateOfBirth = dateOfBirth;
+    }
   }
 
-  if (raw.className) d.className = raw.className;
-  if (raw.section) d.section = raw.section;
-  if (raw.phone) d.phone = raw.phone;
-  if (raw.address) d.address = raw.address;
+  if (raw.className) data.className = raw.className;
+  if (raw.section) data.section = raw.section;
+  if (raw.phone) data.phone = raw.phone;
+  if (raw.address) data.address = raw.address;
 
-  return { errors, data: d };
+  return { errors, data };
 };
 
-// ------------------------------------------------------------------
-// Sheet parsing
-// ------------------------------------------------------------------
+// --------------------------------------------------
+// Header detection
+// --------------------------------------------------
+
+const mapHeaders = (sheet, rowNumber) => {
+  const cells = [];
+
+  sheet.getRow(rowNumber).eachCell((cell, colNumber) => {
+    const text = cellText(cell.value);
+
+    cells.push({
+      colNumber,
+      text,
+      norm: normalizeHeader(text),
+    });
+  });
+
+  const map = {};
+
+  // Pass 1: exact alias match.
+  cells.forEach(({ colNumber, norm }) => {
+    if (!norm) return;
+
+    const column = COLUMNS.find((item) => item.aliases.includes(norm));
+
+    if (column && !map[column.key]) {
+      map[column.key] = colNumber;
+    }
+  });
+
+  // Pass 2: partial alias match.
+  cells.forEach(({ colNumber, norm }) => {
+    if (!norm || Object.values(map).includes(colNumber)) return;
+
+    const column = COLUMNS.find(
+      (item) =>
+        !map[item.key] &&
+        item.aliases.some((alias) => alias.length >= 5 && norm.includes(alias)),
+    );
+
+    if (column) {
+      map[column.key] = colNumber;
+    }
+  });
+
+  return { map, cells };
+};
+
+// --------------------------------------------------
+// Parse individual worksheet
+// --------------------------------------------------
+
+const parseWorksheet = (sheet, defaults = {}) => {
+  let headerRowNumber = 1;
+  let best = mapHeaders(sheet, 1);
+
+  // Search the first 10 rows for the actual headers.
+  for (
+    let rowNumber = 2;
+    rowNumber <= Math.min(10, sheet.rowCount);
+    rowNumber += 1
+  ) {
+    const candidate = mapHeaders(sheet, rowNumber);
+
+    if (Object.keys(candidate.map).length > Object.keys(best.map).length) {
+      best = candidate;
+      headerRowNumber = rowNumber;
+    }
+  }
+
+  const columnIndexByKey = best.map;
+
+  const missing = COLUMNS.filter(
+    (column) =>
+      column.required && !columnIndexByKey[column.key] && !defaults[column.key],
+  ).map((column) => column.header);
+
+  if (missing.length) {
+    const found =
+      best.cells
+        .map((cell) => cell.text)
+        .filter(Boolean)
+        .join(", ") || "(none — is the sheet empty?)";
+
+    throw new ApiError(
+      400,
+      `Worksheet "${sheet.name}": missing required column(s): ${missing.join(", ")}. Headers found in row ${headerRowNumber}: ${found}.`,
+    );
+  }
+
+  const rows = [];
+
+  for (
+    let rowNumber = headerRowNumber + 1;
+    rowNumber <= sheet.rowCount;
+    rowNumber += 1
+  ) {
+    const row = sheet.getRow(rowNumber);
+    const raw = {};
+    let hasAny = false;
+
+    COLUMNS.forEach((column) => {
+      const columnIndex = columnIndexByKey[column.key];
+
+      const value = columnIndex ? row.getCell(columnIndex).value : undefined;
+
+      if (column.key === "dateOfBirth") {
+        raw.dateOfBirthRaw = value;
+
+        if (cellText(value)) {
+          hasAny = true;
+        }
+      } else {
+        raw[column.key] = cellText(value);
+
+        if (raw[column.key]) {
+          hasAny = true;
+        }
+      }
+    });
+
+    if (hasAny) {
+      rows.push({
+        rowNumber,
+        sheetName: sheet.name,
+        raw,
+      });
+    }
+  }
+
+  return rows;
+};
+
+// --------------------------------------------------
+// Parse all worksheets in the uploaded workbook
+// --------------------------------------------------
 
 const parseWorkbook = async (buffer, defaults = {}) => {
   const workbook = new ExcelJS.Workbook();
+
   try {
     await workbook.xlsx.load(buffer);
-  } catch {
+  } catch (error) {
     throw new ApiError(
       400,
       "Could not read this file. Please upload a valid .xlsx Excel file.",
     );
   }
 
-  const sheet =
-    workbook.worksheets.find((ws) => ws.name !== "Instructions") ||
-    workbook.worksheets[0];
-  if (!sheet) throw new ApiError(400, "The Excel file has no sheets.");
+  const studentSheets = workbook.worksheets.filter(
+    (sheet) => normalizeHeader(sheet.name) !== "instructions",
+  );
 
-  // Find the header row: the row (among the first 10) that matches the most
-  // known columns. Handles sheets that have a title/blank row above the headers.
-  const mapHeaders = (rowNumber) => {
-    const cells = [];
-    sheet.getRow(rowNumber).eachCell((cell, colNumber) => {
-      cells.push({
-        colNumber,
-        text: cellText(cell.value),
-        norm: normalizeHeader(cellText(cell.value)),
-      });
-    });
-    const map = {};
-    // pass 1: exact alias match
-    cells.forEach(({ colNumber, norm }) => {
-      const col = COLUMNS.find((c) => c.aliases.includes(norm));
-      if (col && !map[col.key]) map[col.key] = colNumber;
-    });
-    // pass 2: header merely CONTAINS a longer alias ("University Roll Number",
-    // "Department / Branch"). Only fills columns that pass 1 didn't find.
-    cells.forEach(({ colNumber, norm }) => {
-      if (!norm || Object.values(map).includes(colNumber)) return;
-      const col = COLUMNS.find(
-        (c) =>
-          !map[c.key] &&
-          c.aliases.some((a) => a.length >= 5 && norm.includes(a)),
-      );
-      if (col) map[col.key] = colNumber;
-    });
-    return { map, cells };
-  };
-
-  let headerRowNumber = 1;
-  let best = mapHeaders(1);
-  for (let r = 2; r <= Math.min(10, sheet.rowCount); r += 1) {
-    const candidate = mapHeaders(r);
-    if (Object.keys(candidate.map).length > Object.keys(best.map).length) {
-      best = candidate;
-      headerRowNumber = r;
-    }
-  }
-  const colIndexByKey = best.map;
-
-  const missing = COLUMNS.filter(
-    (c) => c.required && !colIndexByKey[c.key] && !defaults[c.key],
-  ).map((c) => c.header);
-  if (missing.length) {
-    const found =
-      best.cells
-        .map((c) => c.text)
-        .filter(Boolean)
-        .join(", ") || "(none — is the sheet empty?)";
-    throw new ApiError(
-      400,
-      `Missing required column(s): ${missing.join(", ")}. Headers found in row ${headerRowNumber}: ${found}. Rename them to match the template, or choose a default for Course / Branch / Batch on the upload screen.`,
-    );
+  if (!studentSheets.length) {
+    throw new ApiError(400, "The Excel file has no student worksheets.");
   }
 
-  const rows = [];
-  for (let r = headerRowNumber + 1; r <= sheet.rowCount; r += 1) {
-    const row = sheet.getRow(r);
-    const raw = {};
-    let hasAny = false;
+  const allRows = [];
 
-    COLUMNS.forEach((c) => {
-      const idx = colIndexByKey[c.key];
-      const value = idx ? row.getCell(idx).value : undefined;
-      if (c.key === "dateOfBirth") {
-        raw.dateOfBirthRaw = value;
-        if (cellText(value)) hasAny = true;
-      } else {
-        raw[c.key] = cellText(value);
-        if (raw[c.key]) hasAny = true;
-      }
-    });
-
-    if (hasAny) rows.push({ rowNumber: r, raw }); // skip fully blank rows
+  // Every worksheet gets its own header detection.
+  for (const sheet of studentSheets) {
+    const sheetRows = parseWorksheet(sheet, defaults);
+    allRows.push(...sheetRows);
   }
 
-  return rows;
+  return allRows;
 };
 
-// ------------------------------------------------------------------
-// @route  POST /api/students/import
-// @access Private (admin)
+// --------------------------------------------------
+// POST /api/students/import
+// Private: admin
 // multipart/form-data: file=<.xlsx>, sendEmails=true|false
-// ------------------------------------------------------------------
+// --------------------------------------------------
+
 const importStudents = asyncHandler(async (req, res) => {
-  if (!req.file)
+  if (!req.file) {
     throw new ApiError(
       400,
       'Please attach an Excel (.xlsx) file in the "file" field.',
     );
+  }
 
   const sendEmails = String(req.body.sendEmails) === "true";
+
   const defaults = {
     course: String(req.body.defaultCourse || "").trim(),
     branch: String(req.body.defaultBranch || "").trim(),
     batch: String(req.body.defaultBatch || "").trim(),
   };
+
   const parsedRows = await parseWorkbook(req.file.buffer, defaults);
 
-  if (parsedRows.length === 0)
+  if (parsedRows.length === 0) {
     throw new ApiError(400, "No student rows found below the header row.");
+  }
+
   if (parsedRows.length > MAX_ROWS) {
     throw new ApiError(
       400,
@@ -456,109 +667,140 @@ const importStudents = asyncHandler(async (req, res) => {
     );
   }
 
-  const failed = []; // bad data — admin must fix the sheet
-  const skipped = []; // valid, but already exists / duplicated in the file
+  const failed = [];
+  const skipped = [];
   const candidates = [];
 
-  // 1. Validate every row
-  parsedRows.forEach(({ rowNumber, raw }) => {
+  // 1. Validate every student row.
+  parsedRows.forEach(({ rowNumber, sheetName, raw }) => {
     const { errors, data } = validateRow(raw, defaults);
+
     if (errors.length) {
       failed.push({
+        sheet: sheetName,
         row: rowNumber,
         email: raw.email,
         rollNumber: raw.rollNumber,
         reason: errors.join("; "),
       });
     } else {
-      candidates.push({ rowNumber, data });
+      candidates.push({
+        rowNumber,
+        sheetName,
+        data,
+      });
     }
   });
 
-  // 2. Duplicates inside the file itself (first occurrence wins)
+  // 2. Find duplicate records inside the uploaded workbook.
   const seenEmails = new Set();
   const seenRolls = new Set();
   const unique = [];
-  candidates.forEach((c) => {
-    if (seenEmails.has(c.data.email)) {
+
+  candidates.forEach((candidate) => {
+    const emailKey = candidate.data.email.toLowerCase();
+    const rollKey = candidate.data.rollNumber.toUpperCase();
+
+    if (seenEmails.has(emailKey)) {
       skipped.push({
-        row: c.rowNumber,
-        email: c.data.email,
-        rollNumber: c.data.rollNumber,
+        sheet: candidate.sheetName,
+        row: candidate.rowNumber,
+        email: candidate.data.email,
+        rollNumber: candidate.data.rollNumber,
         reason: "Duplicate email earlier in this file",
       });
-    } else if (seenRolls.has(c.data.rollNumber)) {
+    } else if (seenRolls.has(rollKey)) {
       skipped.push({
-        row: c.rowNumber,
-        email: c.data.email,
-        rollNumber: c.data.rollNumber,
+        sheet: candidate.sheetName,
+        row: candidate.rowNumber,
+        email: candidate.data.email,
+        rollNumber: candidate.data.rollNumber,
         reason: "Duplicate roll number earlier in this file",
       });
     } else {
-      seenEmails.add(c.data.email);
-      seenRolls.add(c.data.rollNumber);
-      unique.push(c);
+      seenEmails.add(emailKey);
+      seenRolls.add(rollKey);
+      unique.push(candidate);
     }
   });
 
-  // 3. Already in the database? (two queries total, not one per row)
+  // 3. Check existing users and student profiles in MongoDB.
   const [existingUsers, existingProfiles] = await Promise.all([
-    User.find({ email: { $in: unique.map((c) => c.data.email) } }).select(
-      "email",
-    ),
+    User.find({
+      email: {
+        $in: unique.map((candidate) => candidate.data.email),
+      },
+    }).select("email"),
+
     StudentProfile.find({
-      rollNumber: { $in: unique.map((c) => c.data.rollNumber) },
+      rollNumber: {
+        $in: unique.map((candidate) => candidate.data.rollNumber),
+      },
     }).select("rollNumber"),
   ]);
-  const existingEmailSet = new Set(existingUsers.map((u) => u.email));
-  const existingRollSet = new Set(existingProfiles.map((p) => p.rollNumber));
+
+  const existingEmailSet = new Set(
+    existingUsers.map((user) => user.email.toLowerCase()),
+  );
+
+  const existingRollSet = new Set(
+    existingProfiles.map((profile) => String(profile.rollNumber).toUpperCase()),
+  );
 
   const toCreate = [];
-  unique.forEach((c) => {
-    if (existingEmailSet.has(c.data.email)) {
+
+  unique.forEach((candidate) => {
+    const email = candidate.data.email.toLowerCase();
+    const rollNumber = candidate.data.rollNumber.toUpperCase();
+
+    if (existingEmailSet.has(email)) {
       skipped.push({
-        row: c.rowNumber,
-        email: c.data.email,
-        rollNumber: c.data.rollNumber,
+        sheet: candidate.sheetName,
+        row: candidate.rowNumber,
+        email,
+        rollNumber,
         reason: "An account with this email already exists",
       });
-    } else if (existingRollSet.has(c.data.rollNumber)) {
+    } else if (existingRollSet.has(rollNumber)) {
       skipped.push({
-        row: c.rowNumber,
-        email: c.data.email,
-        rollNumber: c.data.rollNumber,
+        sheet: candidate.sheetName,
+        row: candidate.rowNumber,
+        email,
+        rollNumber,
         reason: "This roll number is already registered",
       });
     } else {
-      toCreate.push(c);
+      toCreate.push(candidate);
     }
   });
 
-  // 4. Create User + StudentProfile for each remaining row (10 at a time)
+  // 4. Create User and StudentProfile records.
   const created = [];
-  const inviteLinks = new Map(); // email -> set-password URL (only used for emails)
+  const inviteLinks = new Map();
+
   const clientBase = (process.env.CLIENT_URL || "")
     .split(",")[0]
     .trim()
     .replace(/\/$/, "");
 
-  const createOne = async ({ rowNumber, data }) => {
+  const createOne = async ({ rowNumber, sheetName, data }) => {
     let user = null;
+
     try {
       const tempPassword = generateTempPassword();
       const rawToken = crypto.randomBytes(32).toString("hex");
 
-      // The invite link reuses the portal's existing reset-password flow,
-      // just with a longer expiry than the 30-minute "forgot password" one.
       user = await User.create({
         name: data.name,
         email: data.email,
-        password: tempPassword, // hashed by the User pre-save hook
+        password: tempPassword,
         role: ROLES.STUDENT,
+
         resetPasswordTokenHash: crypto
           .createHash("sha256")
           .update(rawToken)
           .digest("hex"),
+
         resetPasswordExpires: new Date(
           Date.now() + INVITE_VALID_DAYS * 24 * 60 * 60 * 1000,
         ),
@@ -582,39 +824,53 @@ const importStudents = asyncHandler(async (req, res) => {
       });
 
       inviteLinks.set(data.email, `${clientBase}/reset-password/${rawToken}`);
+
       created.push({
+        sheet: sheetName,
         row: rowNumber,
         name: data.name,
         email: data.email,
         rollNumber: data.rollNumber,
         tempPassword,
       });
-    } catch (err) {
-      // No transactions on a standalone MongoDB — undo the half-created user by hand.
-      if (user) await User.findByIdAndDelete(user._id).catch(() => {});
+    } catch (error) {
+      // Remove the partially created user if profile creation fails.
+      if (user) {
+        await User.findByIdAndDelete(user._id).catch(() => {});
+      }
+
       failed.push({
+        sheet: sheetName,
         row: rowNumber,
         email: data.email,
         rollNumber: data.rollNumber,
         reason:
-          err.code === 11000 ? "Duplicate email or roll number" : err.message,
+          error.code === 11000
+            ? "Duplicate email or roll number"
+            : error.message,
       });
     }
   };
 
-  for (let i = 0; i < toCreate.length; i += 10) {
+  // Process 10 students at a time.
+  for (let index = 0; index < toCreate.length; index += 10) {
     // eslint-disable-next-line no-await-in-loop
-    await Promise.all(toCreate.slice(i, i + 10).map(createOne));
+    await Promise.all(toCreate.slice(index, index + 10).map(createOne));
   }
 
-  created.sort((a, b) => a.row - b.row);
-  failed.sort((a, b) => a.row - b.row);
-  skipped.sort((a, b) => a.row - b.row);
+  // Sort results by worksheet and original row number.
+  const sortBySheetAndRow = (a, b) =>
+    String(a.sheet).localeCompare(String(b.sheet)) || a.row - b.row;
+
+  created.sort(sortBySheetAndRow);
+  failed.sort(sortBySheetAndRow);
+  skipped.sort(sortBySheetAndRow);
 
   const emailsQueued = sendEmails && isSmtpConfigured() && created.length > 0;
 
   sendResponse(res, 200, {
     message: `Import finished: ${created.length} created, ${skipped.length} skipped, ${failed.length} failed.`,
+
     data: {
       summary: {
         totalRows: parsedRows.length,
@@ -622,6 +878,7 @@ const importStudents = asyncHandler(async (req, res) => {
         skipped: skipped.length,
         failed: failed.length,
       },
+
       created,
       skipped,
       failed,
@@ -630,27 +887,47 @@ const importStudents = asyncHandler(async (req, res) => {
     },
   });
 
-  // 5. Welcome emails go out AFTER the response so the admin isn't left waiting.
+  // 5. Send welcome emails after the HTTP response.
   if (emailsQueued) {
     setImmediate(async () => {
-      for (const s of created) {
+      for (const student of created) {
         try {
-          const link = inviteLinks.get(s.email);
+          const link = inviteLinks.get(student.email);
+
           // eslint-disable-next-line no-await-in-loop
           await sendMail({
-            to: s.email,
+            to: student.email,
             subject: "Your NextGen CareerConnect account is ready",
-            html: `<p>Hi ${s.name.split(" ")[0]},</p>
-<p>The placement cell has created your NextGen CareerConnect account (roll number <b>${s.rollNumber}</b>).</p>
-<p>Click the link below to set your password and log in. The link is valid for ${INVITE_VALID_DAYS} days.</p>
-<p><a href="${link}">${link}</a></p>
-<p>After logging in, please complete your profile and upload your resume.</p>
-<p>— University Placement Cell</p>`,
+
+            html: `
+              <p>Hi ${student.name.split(" ")[0]},</p>
+
+              <p>
+                The placement cell has created your NextGen CareerConnect
+                account (roll number <b>${student.rollNumber}</b>).
+              </p>
+
+              <p>
+                Click the link below to set your password.
+                The link is valid for ${INVITE_VALID_DAYS} days.
+              </p>
+
+              <p>
+                <a href="${link}">${link}</a>
+              </p>
+
+              <p>
+                After logging in, please complete your profile
+                and upload your resume.
+              </p>
+
+              <p>— University Placement Cell</p>
+            `,
           });
-        } catch (err) {
+        } catch (error) {
           console.error(
-            `[bulk-import] email failed for ${s.email}:`,
-            err.message,
+            `[bulk-import] email failed for ${student.email}:`,
+            error.message,
           );
         }
       }
@@ -658,23 +935,28 @@ const importStudents = asyncHandler(async (req, res) => {
   }
 });
 
-// ------------------------------------------------------------------
-// @route  GET /api/students/import/template
-// @access Private (admin) — downloadable .xlsx with the expected headers
-// ------------------------------------------------------------------
+// --------------------------------------------------
+// GET /api/students/import/template
+// Private: admin
+// --------------------------------------------------
+
 const downloadTemplate = asyncHandler(async (req, res) => {
   const workbook = new ExcelJS.Workbook();
+
   workbook.creator = "NextGen CareerConnect";
 
   const sheet = workbook.addWorksheet("Students", {
     views: [{ state: "frozen", ySplit: 1 }],
   });
-  sheet.columns = COLUMNS.map((c) => ({
-    header: c.header,
-    key: c.key,
-    width: Math.max(14, c.header.length + 4),
+
+  sheet.columns = COLUMNS.map((column) => ({
+    header: column.header,
+    key: column.key,
+    width: Math.max(14, column.header.length + 4),
   }));
+
   sheet.getRow(1).font = { bold: true };
+
   sheet.addRow({
     name: "Riya Sharma",
     email: "riya.sharma@example.com",
@@ -692,39 +974,64 @@ const downloadTemplate = asyncHandler(async (req, res) => {
     dateOfBirth: "15/08/2004",
     address: "Jaipur, Rajasthan",
   });
-  // Keep Roll Number / Phone as text so Excel doesn't strip leading zeros.
+
+  // Keep identifiers and phone numbers as text.
   ["rollNumber", "phone"].forEach((key) => {
     sheet.getColumn(key).numFmt = "@";
   });
 
-  const info = workbook.addWorksheet("Instructions");
-  info.getColumn(1).width = 110;
+  const instructions = workbook.addWorksheet("Instructions");
+
+  instructions.getColumn(1).width = 110;
+
   [
     "HOW TO USE THIS TEMPLATE",
+
     '1. Fill one student per row on the "Students" sheet. Delete the example row.',
-    `2. Required columns: ${COLUMNS.filter((c) => c.required)
-      .map((c) => c.header)
+
+    `2. Required columns: ${COLUMNS.filter((column) => column.required)
+      .map((column) => column.header)
       .join(", ")}.`,
-    `3. Course must be one of: ${COURSES.join(", ")}.`,
-    "4. Batch is the graduating year (e.g. 2027). Semester 1–12. CGPA 0–10.",
-    "5. Gender: male / female / other / prefer not to say. Date of Birth: dd/mm/yyyy.",
-    `6. Maximum ${MAX_ROWS} students per file. Save as .xlsx (not .xls or .csv).`,
-    "7. Column order does not matter, but keep the header names in row 1.",
-  ].forEach((line, i) => {
-    const row = info.addRow([line]);
-    if (i === 0) row.font = { bold: true };
+
+    `3. Course must be one of: ${COURSES.join(", ")}. Full course descriptions beginning with a supported course are also accepted.`,
+
+    "4. Batch is the graduating year (e.g. 2027) or an academic session (e.g. 2025-26).",
+
+    "5. Semester 1–12. CGPA 0–10.",
+
+    "6. Gender: male / female / other / prefer not to say. Date of Birth: dd/mm/yyyy.",
+
+    `7. Maximum ${MAX_ROWS} students per file. Save as .xlsx (not .xls or .csv).`,
+
+    "8. Column order does not matter. The importer can process multiple student worksheets.",
+  ].forEach((line, index) => {
+    const row = instructions.addRow([line]);
+
+    if (index === 0) {
+      row.font = { bold: true };
+    }
   });
 
   const buffer = await workbook.xlsx.writeBuffer();
+
   res.setHeader(
     "Content-Type",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   );
+
   res.setHeader(
     "Content-Disposition",
     'attachment; filename="student-import-template.xlsx"',
   );
+
   res.send(Buffer.from(buffer));
 });
 
-module.exports = { importStudents, downloadTemplate };
+// --------------------------------------------------
+// Exports
+// --------------------------------------------------
+
+module.exports = {
+  importStudents,
+  downloadTemplate,
+};

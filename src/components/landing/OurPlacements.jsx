@@ -89,14 +89,16 @@ const SAMPLE_PLACEMENTS = [
 ];
 
 const COMPANY_MARQUEE = [
-  "Aurora Systems",
-  "Northwind Analytics",
-  "Helios Fintech",
-  "Verta Robotics",
-  "Quanta Cloud",
-  "Orbit Labs",
-  "Brightpath Consulting",
-  "Meridian Health",
+  "Fatcamel AI",
+  "MetaBlock Technologies",
+  "Metadology",
+  "BM InfoTrade",
+  "TechnoDerivation",
+  "Unlox Academy",
+  "Fractal Analytics",
+  "Netparam Technologies",
+  "QSS Global",
+  "ElectroGlobal Solutions"
 ];
 
 const initials = (name = "") =>
