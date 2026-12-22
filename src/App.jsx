@@ -30,6 +30,10 @@ import AdminRecruiters from './pages/admin/AdminRecruiters.jsx'
 import AdminDrives from './pages/admin/AdminDrives.jsx'
 import AdminDriveDetail from './pages/admin/AdminDriveDetail.jsx'
 import AdminProfile from './pages/admin/AdminProfile.jsx'
+import FormStudioHome from './pages/admin/formStudio/FormStudioHome.jsx'
+import FormStudioNew from './pages/admin/formStudio/FormStudioNew.jsx'
+import FormStudioSettings from './pages/admin/formStudio/FormStudioSettings.jsx'
+import FormStudioDetail from './pages/admin/formStudio/FormStudioDetail.jsx'
 
 export default function App() {
   return (
@@ -90,6 +94,10 @@ export default function App() {
         <Route path="recruiters" element={<AdminRecruiters />} />
         <Route path="drives" element={<AdminDrives />} />
         <Route path="drives/:id" element={<AdminDriveDetail />} />
+        <Route path="form-studio" element={<FormStudioHome />} />
+        <Route path="form-studio/new" element={<FormStudioNew />} />
+        <Route path="form-studio/settings" element={<FormStudioSettings />} />
+        <Route path="form-studio/:id" element={<FormStudioDetail />} />
         <Route path="profile" element={<AdminProfile />} />
       </Route>
 

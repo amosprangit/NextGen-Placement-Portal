@@ -17,6 +17,7 @@ const driveRoutes = require("./routes/driveRoutes");
 const applicationRoutes = require("./routes/applicationRoutes");
 const adminRoutes = require("./routes/adminRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
+const formStudioRoutes = require("./routes/formStudioRoutes");
 
 const app = express();
 
@@ -172,6 +173,8 @@ app.use("/api/applications", applicationRoutes);
 app.use("/api/admin", adminRoutes);
 
 app.use("/api/notifications", notificationRoutes);
+
+app.use("/api/form-studio", formStudioRoutes);
 
 // ============================================================
 // 404 HANDLER

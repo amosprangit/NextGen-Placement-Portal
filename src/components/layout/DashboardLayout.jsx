@@ -18,6 +18,7 @@ const NAV = {
     { to: '/admin/students', label: 'Students' },
     { to: '/admin/recruiters', label: 'Recruiters' },
     { to: '/admin/drives', label: 'Drives' },
+    { to: '/admin/form-studio', label: 'Form Studio' },
     { to: '/admin/profile', label: 'Profile' },
   ],
 }
